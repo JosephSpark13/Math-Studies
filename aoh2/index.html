@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta http-equiv="Content-Type" content="text/html;charset=utf-8">
+    <title>s2b boot - Age of History II (Web)</title>
+    <style>
+        html, body { margin:0; padding:0; background:#000; overflow:hidden; height:100vh; }
+        #canvas { position:fixed; inset:0; margin:auto; border:none;
+                  width: min(100vw, calc(100vh * 16 / 9)) !important;
+                  height: min(100vh, calc(100vw * 9 / 16)) !important; }
+    </style>
+</head>
+<body oncontextmenu="return false">
+<div><canvas id="canvas"></canvas></div>
+
+<script>
+/* ---- s2b boot instrumentation (records only; no game behaviour changes) ---- */
+(function () {
+    var __s2bSelfTest = (window.location.search || '').indexOf('selftest=1') >= 0;
+    var __s2bS7Test = (window.location.search || '').indexOf('s7test=1') >= 0;
+    if (!__s2bSelfTest && !__s2bS7Test) {
+        var s = window.__s2b = {
+            t0: performance.now(), log: [], errors: [], clinitErrors: [], requests: [], files: [], frames: 0, heap: []
+        };
+        window.__s2a = s;
+        s.mark = function () {};
+        s.error = function () {};
+        s.clinitError = function () {};
+        s.fileReq = function () {};
+        s.dump = function () { return JSON.stringify({ log: s.log, errors: s.errors, clinitErrors: s.clinitErrors, files: s.files, requests: s.requests }); };
+        return;
+    }
+    var s = window.__s2b = {
+        t0: performance.now(),
+        log: [],
+        errors: [],
+        clinitErrors: [],
+        requests: [],
+        files: [],
+        frames: 0
+    };
+    /* The first asset-only run reuses the S2a-built app.js, which writes to __s2a. */
+    window.__s2a = s;
+    function now() { return Math.round((performance.now() - s.t0) * 10) / 10; }
+    s.fileReq = function (path, localExists, internalExists) {
+        var e = { t: now(), path: String(path), local: !!localExists, internal: !!internalExists };
+        s.files.push(e);
+        if (!e.local && !e.internal) {
+            /* S8b: recorded in s.files only; no console spam. */
+        }
+    };
+    s.dump = function () {
+        return JSON.stringify({ log: s.log, errors: s.errors, clinitErrors: s.clinitErrors,
+                                files: s.files, requests: s.requests });
+    };
+    s.mark = function (name, detail) {
+        var e = { t: now(), name: name, detail: detail == null ? "" : String(detail) };
+        s.log.push(e);
+        var hud = document.getElementById('s2b-hud');
+        if (hud) hud.textContent = 's2b ' + e.t + 'ms  ' + name + (e.detail ? '  ' + e.detail : '');
+        console.log('[s2b] ' + e.t + 'ms ' + name + ' ' + e.detail);
+    };
+    s.error = function (where, detail) {
+        var e = { t: now(), where: where, detail: detail == null ? "" : String(detail) };
+        s.errors.push(e);
+        console.error('[s2b-ERROR] ' + e.t + 'ms ' + where + ' :: ' + e.detail);
+    };
+    s.clinitError = function (cls, e) {
+        var detail = '';
+        try { detail = (e && (e.stack || e.message)) ? (e.stack || e.message) : String(e); }
+        catch (x) { detail = 'unprintable'; }
+        s.clinitErrors.push({ t: now(), cls: cls, detail: String(detail) });
+        console.error('[s2b-CLINIT-THROW] ' + cls + ' :: ' + detail);
+    };
+
+    window.addEventListener('error', function (ev) {
+        s.error('window.onerror', (ev.message || '') + ' @ ' + (ev.filename || '') + ':'
+                + (ev.lineno || 0) + ':' + (ev.colno || 0)
+                + (ev.error && ev.error.stack ? '\n' + ev.error.stack : ''));
+    }, true);
+    window.addEventListener('unhandledrejection', function (ev) {
+        var r = ev.reason;
+        s.error('unhandledrejection', r && (r.stack || r.message) ? (r.stack || r.message) : String(r));
+    });
+
+    /* Asset requests: the game's file layer uses XHR/fetch; the server log is authoritative. */
+    try {
+        var of = window.fetch;
+        if (of) window.fetch = function (u) {
+            s.requests.push({ t: now(), url: String(u) });
+            return of.apply(this, arguments);
+        };
+    } catch (x) {}
+    try {
+        var oo = XMLHttpRequest.prototype.open;
+        XMLHttpRequest.prototype.open = function (m, u) {
+            s.requests.push({ t: now(), url: String(u) });
+            return oo.apply(this, arguments);
+        };
+    } catch (x) {}
+
+    /* rAF wrapper: the backend's own loop is a rAF callback chain; if it throws, TeaVM's JSO
+       boundary can lose the error. Record it and count callback invocations. */
+    try {
+        var oraf = window.requestAnimationFrame;
+        if (oraf) window.requestAnimationFrame = function (cb) {
+            s.rafRequests = (s.rafRequests || 0) + 1;
+            return oraf.call(window, function (ts) {
+                s.rafTicks = (s.rafTicks || 0) + 1;
+                try {
+                    var r = cb(ts);
+                    s.rafCompleted = (s.rafCompleted || 0) + 1;
+                    return r;
+                } catch (e) {
+                    s.error('raf-callback-throw', (e && e.stack) ? e.stack : String(e));
+                }
+            });
+        };
+    } catch (x) {}
+
+    /* Heap sampler (S2b-b3 step 6): peak/steady JS heap during the clean load.
+       Reads only performance.memory; nothing is mutated. */
+    s.heap = [];
+    try {
+        if (window.performance && performance.memory) {
+            setInterval(function () {
+                s.heap.push({ t: now(), used: performance.memory.usedJSHeapSize,
+                              total: performance.memory.totalJSHeapSize });
+            }, 500);
+        }
+    } catch (x) {}
+
+    s.mark('page-html', 'instrumentation installed');
+})();
+</script>
+
+<script type="text/javascript" charset="utf-8" src="scripts/howler.js"></script>
+<script type="text/javascript" charset="utf-8" src="scripts/freetype.js"></script>
+<script type="text/javascript" charset="utf-8" src="app.js"></script>
+<script>
+    window.__s2b.mark('js-parsed', 'app.js parsed');
+    window.__s2b.mark('bundle-bytes', 'app.js transfer complete');
+</script>
+<script>
+    window.addEventListener('load', function () {
+        window.__s2b.mark('window-load', 'calling main()');
+        try {
+            main();
+            window.__s2b.mark('main-returned', 'TeaVM main returned');
+        } catch (e) {
+            window.__s2b.error('main-throw', (e && e.stack) ? e.stack : String(e));
+        }
+    });
+</script>
+</body>
+</html>

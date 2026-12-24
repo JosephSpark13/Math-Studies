@@ -1,0 +1,6 @@
+{
+  "count": 12,
+  "family": "lines",
+  "payloads": {"1": {"flipX": false, "movable": true, "reapeatImage": true, "sImageName": "1"}, "10": {"flipX": false, "movable": true, "reapeatImage": true, "sImageName": "10"}, "2": {"flipX": false, "movable": true, "reapeatImage": true, "sImageName": "2"}, "3": {"flipX": true, "movable": true, "reapeatImage": false, "sImageName": "3"}, "4": {"flipX": false, "movable": true, "reapeatImage": true, "sImageName": "4"}, "5": {"flipX": false, "movable": true, "reapeatImage": true, "sImageName": "5"}, "6": {"flipX": false, "movable": true, "reapeatImage": true, "sImageName": "6"}, "62": {"flipX": false, "movable": true, "reapeatImage": true, "sImageName": "62"}, "7": {"flipX": false, "movable": true, "reapeatImage": true, "sImageName": "7"}, "8": {"flipX": false, "movable": true, "reapeatImage": true, "sImageName": "8"}, "9": {"flipX": false, "movable": true, "reapeatImage": true, "sImageName": "9"}, "default": {"flipX": false, "movable": true, "reapeatImage": true, "sImageName": "default"}},
+  "rootTypes": ["age.of.civilizations2.jakowski.lukasz.Line_GameData"]
+}

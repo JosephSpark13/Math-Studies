@@ -1,0 +1,6 @@
+{
+  "count": 1,
+  "family": "unions",
+  "payloads": {"data": {"lUnions": [{"lCivsTags": ["hun", "atr"], "lCreateCivTag": "auhu"}, {"lCivsTags": ["lit", "pol"], "lCreateCivTag": "pol2"}, {"lCivsTags": ["den", "swe", "nor"], "lCreateCivTag": "kalm"}, {"lCivsTags": ["cze", "slo"], "lCreateCivTag": "czsl"}, {"lCivsTags": ["por", "spa"], "lCreateCivTag": "iber"}, {"lCivsTags": ["aus", "hun"], "lCreateCivTag": "auhh"}, {"lCivsTags": ["swe", "nor"], "lCreateCivTag": "nosw"}, {"lCivsTags": ["eng", "sco"], "lCreateCivTag": "uni_m"}, {"lCivsTags": ["sok", "sok"], "lCreateCivTag": "sok_m"}, {"lCivsTags": ["per", "bol"], "lCreateCivTag": "pebo"}, {"lCivsTags": ["ser", "cro", "bah", "mot"], "lCreateCivTag": "yugo_c"}, {"lCivsTags": ["ger2", "ger"], "lCreateCivTag": "ger"}, {"lCivsTags": ["uni", "fra", "spa4"], "lCreateCivTag": "three"}, {"lCivsTags": ["engk", "sco2"], "lCreateCivTag": "uni2"}, {"lCivsTags": ["pol2", "swe2", "rus"], "lCreateCivTag": "plsr"}, {"lCivsTags": ["pol", "swe2"], "lCreateCivTag": "plsw"}, {"lCivsTags": ["swe2", "uni"], "lCreateCivTag": "brsw"}]}},
+  "rootTypes": ["age.of.civilizations2.jakowski.lukasz.Unions_GameData"]
+}
