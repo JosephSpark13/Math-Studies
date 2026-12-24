@@ -8,7 +8,392 @@
         #canvas { position:fixed; inset:0; margin:auto; border:none;
                   width: min(100vw, calc(100vh * 16 / 9)) !important;
                   height: min(100vh, calc(100vw * 9 / 16)) !important; }
+        @keyframes s8d-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+        .s8d-pulse { animation: s8d-pulse 1.2s ease-in-out infinite; }
     </style>
+    <script>
+    /* ---- S8d: same-origin asset XHR throttle (6) + 503/429/0 retry (4) + loading overlay ----
+       Installed before scripts/howler.js and app.js. Only same-origin GET requests for
+       assets.txt, /assets/... and /data/... are queued. Music OGG streaming and all
+       non-GET requests pass through untouched. */
+    (function () {
+        var MAX_CONCURRENT = 6;
+        var BACKOFF = [400, 900, 1800, 3000];
+        var MUSIC_RE = /\/assets\/music\/|\.ogg$/i;
+        var active = 0;
+        var queue = [];
+        var assetDone = 0;
+        var assetTotal = 0;
+
+        /* ---------- loading overlay ---------- */
+        var overlay = null, barFill = null, statusLine = null;
+        var overlayGone = false, fading = false, maxPct = 0;
+        function makeOverlay() {
+            if (overlay || overlayGone) return;
+            var host = document.body || document.documentElement;
+            if (!host) return;
+            overlay = document.createElement('div');
+            overlay.id = 's8d-loading';
+            overlay.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#000;' +
+                'display:flex;flex-direction:column;align-items:center;justify-content:center;' +
+                'gap:18px;opacity:1;transition:opacity 350ms ease;' +
+                'font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;';
+            var caption = document.createElement('div');
+            caption.textContent = 'It takes a while to load for the first time';
+            caption.style.cssText = 'color:#f5f5f5;font-size:16px;letter-spacing:0.02em;' +
+                'text-align:center;padding:0 16px;';
+            var track = document.createElement('div');
+            track.style.cssText = 'width:min(420px,80vw);height:6px;border-radius:3px;' +
+                'background:rgba(255,255,255,0.2);overflow:hidden;';
+            barFill = document.createElement('div');
+            barFill.style.cssText = 'width:0%;height:100%;border-radius:3px;background:#ffffff;' +
+                'transition:width 200ms ease;';
+            track.appendChild(barFill);
+            statusLine = document.createElement('div');
+            statusLine.textContent = 'Loading manifest...';
+            statusLine.style.cssText = 'color:rgba(255,255,255,0.55);font-size:12px;' +
+                'letter-spacing:0.04em;font-variant-numeric:tabular-nums;min-height:1.4em;';
+            overlay.appendChild(caption);
+            overlay.appendChild(track);
+            overlay.appendChild(statusLine);
+            host.appendChild(overlay);
+        }
+        function updateOverlay() {
+            if (!overlay || overlayGone || fading) return;
+            var pct = 0;
+            if (assetTotal > 0) {
+                var x = Math.min(assetDone, assetTotal);
+                pct = (x >= assetTotal) ? 100 : Math.floor((x / assetTotal) * 95);
+            }
+            if (pct > maxPct) maxPct = pct;
+            barFill.style.width = maxPct + '%';
+            if (maxPct >= 100) {
+                if (barFill.className !== 's8d-pulse') barFill.className = 's8d-pulse';
+                statusLine.textContent = 'Finalizing...';
+            } else if (assetTotal > 0) {
+                if (barFill.className) barFill.className = '';
+                var n = Math.min(assetDone, assetTotal);
+                statusLine.textContent = n + ' / ' + assetTotal + ' (' + maxPct + '%)';
+            } else {
+                statusLine.textContent = 'Loading manifest...';
+            }
+        }
+        function hideOverlay() {
+            if (overlayGone || fading) return;
+            fading = true;
+            if (!overlay) { overlayGone = true; return; }
+            overlay.style.opacity = '0';
+            var el = overlay;
+            setTimeout(function () {
+                if (el.parentNode) el.parentNode.removeChild(el);
+                overlayGone = true;
+                overlay = null;
+                barFill = null;
+                statusLine = null;
+            }, 400);
+        }
+        function onMark(name) {
+            if (name === 'menu-set') {
+                if (!overlay) overlayGone = true;
+                hideOverlay();
+            }
+        }
+        function wrapMark(obj) {
+            if (!obj || obj.__s8dMarkWrapped) return obj;
+            try {
+                var orig = obj.mark;
+                obj.mark = function (name, detail) {
+                    onMark(name);
+                    return orig ? orig.apply(this, arguments) : undefined;
+                };
+                try { obj.__s8dMarkWrapped = true; } catch (e) {}
+            } catch (e) {}
+            return obj;
+        }
+        var s2bVal;
+        try {
+            if (window.__s2b) wrapMark(window.__s2b);
+            Object.defineProperty(window, '__s2b', {
+                configurable: true,
+                enumerable: true,
+                get: function () { return s2bVal; },
+                set: function (v) { s2bVal = wrapMark(v); }
+            });
+        } catch (e) {}
+        if (document.body) makeOverlay();
+        else document.addEventListener('DOMContentLoaded', makeOverlay);
+
+        /* ---------- request classification ---------- */
+        function isAssetRequest(method, url) {
+            if (String(method || 'GET').toUpperCase() !== 'GET') return false;
+            var u;
+            try { u = new URL(String(url), document.baseURI || window.location.href); } catch (e) { return false; }
+            if (u.origin !== window.location.origin) return false;
+            var p = u.pathname;
+            if (p.length >= 11 && p.slice(-11) === '/assets.txt') return true;
+            if (MUSIC_RE.test(p)) return false;
+            return p.indexOf('/assets/') >= 0 || p.indexOf('/data/') >= 0;
+        }
+        function isTransient(status) {
+            return status === 503 || status === 429 || status === 0;
+        }
+        function manifestLines(resp) {
+            try {
+                var text = '';
+                if (typeof resp === 'string') {
+                    text = resp;
+                } else if (resp && resp.byteLength != null) {
+                    var bytes = new Uint8Array(resp);
+                    if (window.TextDecoder) {
+                        text = new TextDecoder('utf-8').decode(bytes);
+                    } else {
+                        var s = '';
+                        for (var i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+                        text = s;
+                    }
+                }
+                if (!text) return 0;
+                var n = 0;
+                var parts = text.split(/\r?\n/);
+                for (var k = 0; k < parts.length; k++) if (parts[k].length > 0) n++;
+                return n;
+            } catch (e) { return 0; }
+        }
+
+        /* ---------- XHR wrapper ---------- */
+        var NativeXHR = window.XMLHttpRequest;
+        if (!NativeXHR || !window.Proxy) return;
+        var HANDLER_TYPES = [ 'readystatechange', 'load', 'error', 'loadend', 'progress', 'abort', 'timeout', 'loadstart' ];
+
+        function acquireSlot(state) {
+            if (active >= MAX_CONCURRENT) { queue.push(state); return; }
+            active++;
+            state.slotHeld = true;
+            startAttempt(state);
+        }
+        function releaseSlot(state) {
+            if (!state.slotHeld) return;
+            state.slotHeld = false;
+            active--;
+            while (active < MAX_CONCURRENT && queue.length) {
+                var next = queue.shift();
+                if (next.aborted) continue;
+                active++;
+                next.slotHeld = true;
+                startAttempt(next);
+            }
+        }
+        function startAttempt(state) {
+            if (state.aborted) { releaseSlot(state); return; }
+            state.suppress = false;
+            state.pendingRetry = false;
+            try {
+                state.real.open(state.method, state.url, state.async);
+                if (state.responseType) {
+                    try { state.real.responseType = state.responseType; } catch (e) {}
+                }
+                state.real.send(state.body == null ? null : state.body);
+            } catch (e) {
+                state.suppress = false;
+                state.failedSync = e;
+                releaseSlot(state);
+                throw e;
+            }
+        }
+
+        function S8dXHR() {
+            var real = new NativeXHR();
+            var state = {
+                real: real,
+                managed: false,
+                method: 'GET',
+                url: '',
+                async: true,
+                body: null,
+                responseType: '',
+                retries: 0,
+                aborted: false,
+                suppress: false,
+                pendingRetry: false,
+                retryTimer: null,
+                slotHeld: false,
+                done: false,
+                listeners: {},
+                handlers: {},
+                forwarders: {},
+                origOpenArgs: null
+            };
+            var proxy;
+
+            /* internal listeners run before app listeners (registered at construction) */
+            real.addEventListener('readystatechange', function () {
+                if (!state.managed || state.aborted) return;
+                if (real.readyState === 4) {
+                    var st = 0;
+                    try { st = real.status; } catch (e) {}
+                    if (isTransient(st) && state.retries < BACKOFF.length) {
+                        state.suppress = true;
+                        state.pendingRetry = true;
+                    }
+                }
+            });
+            real.addEventListener('loadend', function () {
+                if (!state.managed) return;
+                if (state.aborted) {
+                    releaseSlot(state);
+                    return;
+                }
+                if (state.pendingRetry) {
+                    state.pendingRetry = false;
+                    var delay = BACKOFF[state.retries];
+                    state.retries++;
+                    state.retryTimer = setTimeout(function () {
+                        state.retryTimer = null;
+                        if (state.aborted) { state.suppress = false; releaseSlot(state); return; }
+                        startAttempt(state);
+                    }, delay);
+                    return;
+                }
+                if (!state.done) {
+                    state.done = true;
+                    assetDone++;
+                    try {
+                        var path = new URL(state.url, document.baseURI || window.location.href).pathname;
+                        if (/(^|\/)assets\.txt$/.test(path) && assetTotal === 0) {
+                            assetTotal = manifestLines(real.response);
+                        }
+                    } catch (e) {}
+                    updateOverlay();
+                }
+                releaseSlot(state);
+            });
+
+            function ensureForwarder(type) {
+                if (state.forwarders[type]) return;
+                var fwd = function (ev) {
+                    if (state.suppress) return;
+                    var arr = state.listeners[type];
+                    if (arr && arr.length) {
+                        var copy = arr.slice();
+                        for (var i = 0; i < copy.length; i++) {
+                            var l = copy[i];
+                            try {
+                                if (typeof l.fn === 'function') l.fn.call(proxy, ev);
+                                else if (l.fn && typeof l.fn.handleEvent === 'function') l.fn.handleEvent(ev);
+                            } catch (err) {
+                                setTimeout(function () { throw err; }, 0);
+                            }
+                        }
+                    }
+                    var propFn = state.handlers[type];
+                    if (typeof propFn === 'function') {
+                        try { propFn.call(proxy, ev); } catch (err2) {
+                            setTimeout(function () { throw err2; }, 0);
+                        }
+                    }
+                };
+                state.forwarders[type] = fwd;
+                real.addEventListener(type, fwd);
+            }
+
+            function proxyOpen(method, url, async) {
+                state.method = String(method || 'GET').toUpperCase();
+                state.url = String(url);
+                state.async = (async === undefined) ? true : !!async;
+                state.origOpenArgs = arguments;
+                state.managed = isAssetRequest(state.method, state.url);
+                if (!state.managed) {
+                    return real.open.apply(real, arguments);
+                }
+                return undefined;
+            }
+            function proxySend(body) {
+                if (!state.managed) return real.send(body);
+                if (state.body !== undefined || state.done) { /* first send */ }
+                state.body = body;
+                state.aborted = false;
+                state.done = false;
+                state.retries = 0;
+                state.suppress = false;
+                state.pendingRetry = false;
+                acquireSlot(state);
+                return undefined;
+            }
+            function proxyAbort() {
+                if (!state.managed) return real.abort();
+                state.aborted = true;
+                state.suppress = false;
+                if (state.retryTimer) {
+                    clearTimeout(state.retryTimer);
+                    state.retryTimer = null;
+                    if (state.slotHeld) releaseSlot(state);
+                    return undefined;
+                }
+                var qi = queue.indexOf(state);
+                if (qi >= 0) { queue.splice(qi, 1); state.aborted = true; return undefined; }
+                if (state.slotHeld && state.done) { releaseSlot(state); return undefined; }
+                try { real.abort(); } catch (e) {}
+                return undefined;
+            }
+            function proxyAddEventListener(type, fn, opts) {
+                type = String(type);
+                if (!state.listeners[type]) state.listeners[type] = [];
+                state.listeners[type].push({ fn: fn, opts: opts });
+                ensureForwarder(type);
+            }
+            function proxyRemoveEventListener(type, fn) {
+                var arr = state.listeners[String(type)];
+                if (!arr) return;
+                for (var i = arr.length - 1; i >= 0; i--) if (arr[i].fn === fn) arr.splice(i, 1);
+            }
+
+            proxy = new Proxy(real, {
+                get: function (target, prop) {
+                    if (prop === 'open') return proxyOpen;
+                    if (prop === 'send') return proxySend;
+                    if (prop === 'abort') return proxyAbort;
+                    if (prop === 'addEventListener') return proxyAddEventListener;
+                    if (prop === 'removeEventListener') return proxyRemoveEventListener;
+                    if (typeof prop === 'string' && prop.indexOf('on') === 0) {
+                        var t = prop.slice(2);
+                        if (HANDLER_TYPES.indexOf(t) >= 0) return state.handlers[t] || null;
+                    }
+                    var v;
+                    try { v = target[prop]; } catch (e) { return undefined; }
+                    if (typeof v === 'function') {
+                        try { return v.bind(target); } catch (e2) { return v; }
+                    }
+                    return v;
+                },
+                set: function (target, prop, value) {
+                    if (prop === 'responseType') {
+                        state.responseType = value || '';
+                        try { target.responseType = state.responseType; } catch (e) {}
+                        return true;
+                    }
+                    if (typeof prop === 'string' && prop.indexOf('on') === 0) {
+                        var t = prop.slice(2);
+                        if (HANDLER_TYPES.indexOf(t) >= 0) {
+                            state.handlers[t] = value;
+                            ensureForwarder(t);
+                            return true;
+                        }
+                    }
+                    try { target[prop] = value; } catch (e) {}
+                    return true;
+                },
+                has: function (target, prop) {
+                    if (prop === 'open' || prop === 'send' || prop === 'abort' ||
+                        prop === 'addEventListener' || prop === 'removeEventListener') return true;
+                    return prop in target;
+                }
+            });
+            return proxy;
+        }
+        S8dXHR.prototype = NativeXHR.prototype;
+        try { window.XMLHttpRequest = S8dXHR; } catch (e) {}
+    })();
+    </script>
 </head>
 <body oncontextmenu="return false">
 <div><canvas id="canvas"></canvas></div>
