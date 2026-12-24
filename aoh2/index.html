@@ -14,12 +14,13 @@
     <script>
     /* ---- S8d: same-origin asset XHR throttle (6) + 503/429/0 retry (4) + loading overlay ----
        Installed before scripts/howler.js and app.js. Only same-origin GET requests for
-       assets.txt, /assets/... and /data/... are queued. Music OGG streaming and all
-       non-GET requests pass through untouched. */
+       assets.txt, /assets/... and /data/... are queued. Streamed music (/assets/music/,
+       played by Howler <audio>) and all non-GET requests pass through untouched.
+       /assets/sounds/*.ogg goes through the queue and progress counter. */
     (function () {
         var MAX_CONCURRENT = 6;
         var BACKOFF = [400, 900, 1800, 3000];
-        var MUSIC_RE = /\/assets\/music\/|\.ogg$/i;
+        var MUSIC_RE = /\/assets\/music\//i;
         var active = 0;
         var queue = [];
         var assetDone = 0;
@@ -33,7 +34,7 @@
             var host = document.body || document.documentElement;
             if (!host) return;
             overlay = document.createElement('div');
-            overlay.id = 's8d-loading';
+            overlay.id = 'aoh2-loader';
             overlay.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#000;' +
                 'display:flex;flex-direction:column;align-items:center;justify-content:center;' +
                 'gap:18px;opacity:1;transition:opacity 350ms ease;' +
@@ -78,12 +79,13 @@
                 statusLine.textContent = 'Loading manifest...';
             }
         }
+        /* Idempotent: fades opacity to 0 (350 ms transition), then removes #aoh2-loader. */
         function hideOverlay() {
             if (overlayGone || fading) return;
             fading = true;
-            if (!overlay) { overlayGone = true; return; }
-            overlay.style.opacity = '0';
-            var el = overlay;
+            var el = overlay || document.getElementById('aoh2-loader');
+            if (!el) { overlayGone = true; return; }
+            el.style.opacity = '0';
             setTimeout(function () {
                 if (el.parentNode) el.parentNode.removeChild(el);
                 overlayGone = true;
@@ -92,34 +94,7 @@
                 statusLine = null;
             }, 400);
         }
-        function onMark(name) {
-            if (name === 'menu-set') {
-                if (!overlay) overlayGone = true;
-                hideOverlay();
-            }
-        }
-        function wrapMark(obj) {
-            if (!obj || obj.__s8dMarkWrapped) return obj;
-            try {
-                var orig = obj.mark;
-                obj.mark = function (name, detail) {
-                    onMark(name);
-                    return orig ? orig.apply(this, arguments) : undefined;
-                };
-                try { obj.__s8dMarkWrapped = true; } catch (e) {}
-            } catch (e) {}
-            return obj;
-        }
-        var s2bVal;
-        try {
-            if (window.__s2b) wrapMark(window.__s2b);
-            Object.defineProperty(window, '__s2b', {
-                configurable: true,
-                enumerable: true,
-                get: function () { return s2bVal; },
-                set: function (v) { s2bVal = wrapMark(v); }
-            });
-        } catch (e) {}
+        window.__aoh2HideLoader = function () { hideOverlay(); };
         if (document.body) makeOverlay();
         else document.addEventListener('DOMContentLoaded', makeOverlay);
 
@@ -256,13 +231,17 @@
                 }
                 if (!state.done) {
                     state.done = true;
-                    assetDone++;
+                    var isManifest = false;
                     try {
                         var path = new URL(state.url, document.baseURI || window.location.href).pathname;
-                        if (/(^|\/)assets\.txt$/.test(path) && assetTotal === 0) {
-                            assetTotal = manifestLines(real.response);
+                        if (/(^|\/)assets\.txt$/.test(path)) {
+                            isManifest = true;
+                            if (assetTotal === 0) {
+                                assetTotal = manifestLines(real.response);
+                            }
                         }
                     } catch (e) {}
+                    if (!isManifest) assetDone++;
                     updateOverlay();
                 }
                 releaseSlot(state);
@@ -408,7 +387,9 @@
             t0: performance.now(), log: [], errors: [], clinitErrors: [], requests: [], files: [], frames: 0, heap: []
         };
         window.__s2a = s;
-        s.mark = function () {};
+        s.mark = function (name) {
+            if (name === 'menu-set' && window.__aoh2HideLoader) window.__aoh2HideLoader();
+        };
         s.error = function () {};
         s.clinitError = function () {};
         s.fileReq = function () {};
@@ -439,6 +420,7 @@
                                 files: s.files, requests: s.requests });
     };
     s.mark = function (name, detail) {
+        if (name === 'menu-set' && window.__aoh2HideLoader) window.__aoh2HideLoader();
         var e = { t: now(), name: name, detail: detail == null ? "" : String(detail) };
         s.log.push(e);
         var hud = document.getElementById('s2b-hud');
